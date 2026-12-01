@@ -86,6 +86,17 @@ table.ledger{border-collapse:separate;border-spacing:0;width:100%;min-width:1920
 .ledger tfoot .lbl{font-size:11px}
 .ledger th.sorted::after{content:" ↑";color:var(--accent)}
 .range{display:flex;gap:6px;align-items:center}
+.ms{position:relative}
+.ms summary{list-style:none;cursor:pointer;font:400 13px var(--f-body);color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 28px 6px 8px;min-width:150px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative}
+.ms summary::-webkit-details-marker{display:none}
+.ms summary::after{content:"▾";position:absolute;right:9px;top:50%;transform:translateY(-50%);color:var(--muted);font-size:11px}
+.ms[open] summary{border-color:var(--accent)}
+.ms summary.on{background:var(--accent-soft);border-color:var(--accent)}
+.ms-pop{position:absolute;z-index:20;top:calc(100% + 4px);left:0;min-width:220px;max-height:320px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.14);padding:6px}
+.field .ms-pop label{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:5px;font-size:13px;cursor:pointer;text-transform:none;letter-spacing:0;font-weight:400;color:var(--fg)}
+.ms-pop label:hover{background:var(--sunk)}
+.ms-pop .ms-act{display:flex;gap:6px;justify-content:space-between;border-top:1px solid var(--line-soft);margin-top:4px;padding:6px 2px 2px}
+.ms-pop .ms-act button{font-size:12px;padding:4px 8px}
 .range span{color:var(--faint)}
 .range input{width:140px}
 .cellstack{display:flex;flex-direction:column;gap:2px}
@@ -215,7 +226,7 @@ dialog::backdrop{background:rgba(10,15,20,.45)}
     <div class="field"><label for="inSdFrom">Sipariş Tarihi</label><div class="range"><input type="date" id="inSdFrom" aria-label="Sipariş tarihi başlangıç"><span>–</span><input type="date" id="inSdTo" aria-label="Sipariş tarihi bitiş"><button class="btn" id="btnSdClear" type="button" title="Sipariş tarihi filtresini temizle" hidden>Temizle</button></div></div>
     <div class="field grow"><label for="inSearch">Ara</label><input type="search" id="inSearch" placeholder="Sipariş no, ürün, not…"></div>
     <div class="field"><label for="inPazarF">Pazar Yeri</label><select id="inPazarF"></select></div>
-    <div class="field"><label for="inTurF">İptal/İade</label><select id="inTurF"></select></div>
+    <div class="field"><span class="lbl" id="msTurLbl">İptal/İade</span><details class="ms" id="msTur"><summary id="msTurSum" aria-labelledby="msTurLbl">Tümü</summary><div class="ms-pop" id="msTurList"></div></details></div>
     <label class="check"><input type="checkbox" id="inMissing"> Sadece bilgisi eksik</label>
   </section>
 
@@ -499,21 +510,34 @@ function onLive(p){
 }
 
 /* ================= filtre ================= */
+// İptal/İade filtresi: çoklu seçim (boş küme = hepsi)
+const turSecili=new Set();
+function turOzetiYaz(){
+  const ad=v=>v==="__bos"?"Seçilmemiş":v, sec=[...turSecili];
+  const sum=$("#msTurSum");
+  sum.textContent= !sec.length ? "Tümü" : sec.length<=2 ? sec.map(ad).join(", ") : `${sec.length} seçili`;
+  sum.title= sec.length ? sec.map(ad).join(", ") : "Tümü";
+  sum.classList.toggle("on",sec.length>0);
+}
 function fillFilters(){
-  const pz=$("#inPazarF"), tr=$("#inTurF"), a=pz.value, b=tr.value;
+  const pz=$("#inPazarF"), a=pz.value;
   pz.innerHTML='<option value="">Tümü</option>'+(lists.pazar||[]).map(v=>`<option>${esc(v)}</option>`).join("");
-  tr.innerHTML='<option value="">Tümü</option><option value="__bos">Seçilmemiş</option>'+(lists.tur||[]).map(v=>`<option>${esc(v)}</option>`).join("");
-  pz.value=a; tr.value=b;
+  pz.value=a;
+  const secenek=[["__bos","Seçilmemiş"],...(lists.tur||[]).map(v=>[v,v])];
+  [...turSecili].forEach(v=>{ if(!secenek.some(([k])=>k===v)) turSecili.delete(v); });
+  $("#msTurList").innerHTML=secenek.map(([k,ad],i)=>`<label><input type="checkbox" id="mt-${i}" data-tur="${esc(k)}"${turSecili.has(k)?" checked":""}> ${esc(ad)}</label>`).join("")
+    +'<div class="ms-act"><button class="btn" type="button" id="msTurTemizle">Temizle</button><button class="btn" type="button" id="msTurKapat">Tamam</button></div>';
+  turOzetiYaz();
 }
 const isMissing=r=>!r.tur||!r.kaynak||!r.neden;
 function filtered(){
   const sdFrom=$("#inSdFrom").value, sdTo=$("#inSdTo").value;
-  const q=norm($("#inSearch").value), pz=$("#inPazarF").value, tr=$("#inTurF").value, miss=$("#inMissing").checked;
+  const q=norm($("#inSearch").value), pz=$("#inPazarF").value, miss=$("#inMissing").checked;
   return rows.filter(r=>{
     if(view==="gunluk"&&!(r.excel_tarihi&&r.excel_tarihi>=day&&r.excel_tarihi<=dayTo)) return false;
     if(view==="aylik"&&!aydaMi(r)) return false;
     if(pz&&r.pazar_yeri!==pz) return false;
-    if(tr==="__bos"? !!r.tur : (tr&&r.tur!==tr)) return false;
+    if(turSecili.size&&!turSecili.has(r.tur||"__bos")) return false;
     if(miss&&!isMissing(r)) return false;
     if(sdFrom&&(!r.siparis_tarihi||r.siparis_tarihi<sdFrom)) return false;
     if(sdTo&&(!r.siparis_tarihi||r.siparis_tarihi>sdTo)) return false;
@@ -686,7 +710,14 @@ $("#pwChange").addEventListener("submit",async e=>{
   try{ await api.changePassword(a); $("#inNewPass").value=""; $("#inNewPass2").value=""; toast("Şifreniz değiştirildi"); }catch(err){ toast("Şifre değiştirilemedi: "+err.message); }
 });
 function persistView(){ try{ if(view!=="ayarlar") localStorage.setItem("iit_view",view); }catch(e){} }
-["#inSearch","#inPazarF","#inTurF","#inMissing"].forEach(s=>$(s).addEventListener("input",render));
+["#inSearch","#inPazarF","#inMissing"].forEach(s=>$(s).addEventListener("input",render));
+$("#msTurList").addEventListener("change",e=>{ const k=e.target.dataset.tur; if(k==null) return; e.target.checked?turSecili.add(k):turSecili.delete(k); turOzetiYaz(); render(); });
+$("#msTurList").addEventListener("click",e=>{
+  if(e.target.id==="msTurTemizle"){ turSecili.clear(); $("#msTurList").querySelectorAll("input").forEach(i=>i.checked=false); turOzetiYaz(); render(); }
+  if(e.target.id==="msTurKapat"){ $("#msTur").open=false; }
+});
+document.addEventListener("click",e=>{ const d=$("#msTur"); if(d.open&&!d.contains(e.target)) d.open=false; });
+document.addEventListener("keydown",e=>{ if(e.key==="Escape") $("#msTur").open=false; });
 ["#inSdFrom","#inSdTo"].forEach(s=>$(s).addEventListener("change",()=>{ $("#btnSdClear").hidden=!($("#inSdFrom").value||$("#inSdTo").value); render(); }));
 $("#btnSdClear").addEventListener("click",()=>{ $("#inSdFrom").value=""; $("#inSdTo").value=""; $("#btnSdClear").hidden=true; render(); });
 function aralikDegisti(){
