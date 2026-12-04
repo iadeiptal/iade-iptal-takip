@@ -39,6 +39,19 @@ export function gun(v) {
 
 // Bir ürün satırının KDV DAHİL tutarı (adet dahil).
 // Entegra API: priceIncludedTax = KDV dahil birim fiyat; price/total = KDV HARİÇ (kullanılmaz).
+// "27/10/2026 8:45:49 PM" | "2026-10-27 20:45:49" -> "2026-10-27 20:45:49" (sıralama için)
+export function zaman(v) {
+  const s = metin(v); let m;
+  if ((m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T]?(\d{1,2})?:?(\d{2})?:?(\d{2})?/)))
+    return `${m[1]}-${m[2]}-${m[3]} ${(m[4] || "0").padStart(2, "0")}:${m[5] || "00"}:${m[6] || "00"}`;
+  if ((m = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})\s*(\d{1,2})?:?(\d{2})?:?(\d{2})?\s*(AM|PM)?/i))) {
+    let h = Number(m[4] || 0); const ap = (m[7] || "").toUpperCase();
+    if (ap === "PM" && h < 12) h += 12; if (ap === "AM" && h === 12) h = 0;
+    return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")} ${String(h).padStart(2, "0")}:${m[5] || "00"}:${m[6] || "00"}`;
+  }
+  return "";
+}
+
 export function satirTutari(k, adet) {
   const kdvDahil = sayi(k.priceIncludedTax);
   if (kdvDahil != null && kdvDahil > 0) return kdvDahil * adet;
@@ -67,6 +80,7 @@ export function satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEsle
       xml_durum: kodlar[kod] || `Durum ${kod}`, excel_tarihi: excelTarihi,
       musteri_adi: [metin(s.firstname), metin(s.lastname)].filter(Boolean).join(" ") || metin(s.invoice_fullname) || metin(s.ship_fullname) || null,
       _alternatif: [metin(s.platform_reference_no), metin(s.supplier_id)].filter((x) => x && x !== sno),
+      _degisim: zaman(s.date_change) || zaman(s.datetime),
     };
     const kalemler = Array.isArray(s.order_product) ? s.order_product : [];
     // Bir sipariş = bir satır. Çok ürünlü siparişlerde ürünler tek satırda birleştirilir.
@@ -89,7 +103,7 @@ export function satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEsle
     // Durum kuralları: Değişim -> fiyat yok; Kısmi İade -> ürün/adet/fiyat ekip tarafından girilir
     const durumAd = norm(ortak.xml_durum);
     if (durumAd.includes("kısmi")) {
-      out.push({ ...ortak, satir_anahtari: `${sno}|siparis`, urun_kodu: null, barkod: null, urun_adi: "", adet: null, birim_fiyat: null, tutar: null });
+      out.push({ ...ortak, satir_anahtari: `${sno}|siparis`, urun_kodu: null, barkod: null, urun_adi: "", adet: null, birim_fiyat: null, tutar: null, _tutarHam: sayi(s.grand_total) });
       continue;
     }
     const fiyatsiz = tutarsizSet.has(durumAd) || durumAd.includes("değişim");
@@ -104,7 +118,40 @@ export function satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEsle
       adet: toplamAdet || 1,
       birim_fiyat: fiyatsiz || !tek ? null : (sayi(kalemler[0].priceIncludedTax) ?? (tutar != null ? Math.round((tutar / (toplamAdet || 1)) * 100) / 100 : null)),
       tutar: fiyatsiz ? null : tutar,
+      _tutarHam: tutar,
     });
+  }
+  return out;
+}
+
+// Aynı sipariş numarasıyla birden çok kayıt gelirse (bölünmüş sipariş) en son değişeni esas al
+export function tekillestir(satirlar) {
+  const t = new Map();
+  for (const r of satirlar) { const o = t.get(r.siparis_no); if (!o || (r._degisim || "") >= (o._degisim || "")) t.set(r.siparis_no, r); }
+  return [...t.values()];
+}
+
+// Tabloda olan otomatik satırlarda Entegra durumu değiştiyse yapılacak güncellemeler.
+// Ekibin elle değiştirdiği İptal/İade ve tutar değerlerine dokunulmaz.
+export function durumGuncellemeleri(mevcutlar, satirlar, { turEslesme = VARSAYILAN_TUR, tutarsiz = VARSAYILAN_TUTARSIZ } = {}) {
+  const turH = new Map(Object.entries(turEslesme || {}).map(([k, v]) => [norm(k), v]));
+  const tS = new Set((tutarsiz || []).map(norm));
+  const tutarsizMi = (d) => { const n = norm(d); return tS.has(n) || n.includes("değişim") || n.includes("kısmi"); };
+  const byNo = new Map();
+  for (const r of satirlar) for (const no of [r.siparis_no, ...(r._alternatif || [])]) if (!byNo.has(no)) byNo.set(no, r);
+  const out = [];
+  for (const m of mevcutlar) {
+    if (m.kaynak_tipi !== "otomatik" || m.silindi) continue;
+    const r = byNo.get(m.siparis_no);
+    if (!r || !r.xml_durum || norm(r.xml_durum) === norm(m.xml_durum)) continue;
+    const patch = { xml_durum: r.xml_durum };
+    const eskiOto = turH.get(norm(m.xml_durum)) ?? null, yeniOto = turH.get(norm(r.xml_durum)) ?? null;
+    const turEl = m.tur && m.tur !== eskiOto; // ekip elle seçmiş
+    if (!turEl && (m.tur || null) !== yeniOto) patch.tur = yeniOto;
+    const ham = r._tutarHam, eT = tutarsizMi(m.xml_durum), yT = tutarsizMi(r.xml_durum);
+    if (yT && !eT && m.tutar != null && ham != null && Math.abs(Number(m.tutar) - ham) < 0.005) patch.tutar = null;
+    if (!yT && eT && (m.tutar == null || m.tutar === "") && ham != null) patch.tutar = ham;
+    out.push({ id: m.id, siparis_no: m.siparis_no, eski: m.xml_durum, patch });
   }
   return out;
 }
@@ -142,8 +189,9 @@ async function main() {
       sayim.push([ad, dogru.length]);
     }
     taranan = siparisler.length;
-    const satirlar = satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEslesme, tutarsiz })
+    let satirlar = satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEslesme, tutarsiz })
       .filter((r) => !enErken || !r.siparis_tarihi || r.siparis_tarihi >= enErken);
+    satirlar = tekillestir(satirlar);
     console.log(`API: ${baslangic} – ${bugun} · ${sayim.map(([a, n]) => `${a}=${n ?? "seçili değil"}`).join(", ")}`);
     console.log(`Toplam ${taranan} sipariş, ${satirlar.length} satır (sipariş başına bir satır)`);
 
@@ -155,15 +203,15 @@ async function main() {
 
     // Sistemde zaten olan siparişleri bul (sipariş no ya da pazaryeri referans no ile)
     const aranan = [...new Set(satirlar.flatMap((r) => [r.siparis_no, ...r._alternatif]))];
-    const mevcut = new Set(), musterisiz = new Set();
+    const mevcut = new Set(), musterisiz = new Set(), mevcutKayitlar = [];
     for (let i = 0; i < aranan.length; i += 150) {
-      const { data, error } = await db.from("kayitlar").select("siparis_no, musteri_adi").in("siparis_no", aranan.slice(i, i + 150));
+      const { data, error } = await db.from("kayitlar").select("id, siparis_no, musteri_adi, xml_durum, tur, tutar, kaynak_tipi, silindi").in("siparis_no", aranan.slice(i, i + 150));
       if (error) throw error;
-      data.forEach((d) => { mevcut.add(d.siparis_no); if (!d.musteri_adi) musterisiz.add(d.siparis_no); });
+      data.forEach((d) => { mevcut.add(d.siparis_no); mevcutKayitlar.push(d); if (!d.musteri_adi) musterisiz.add(d.siparis_no); });
     }
     const yeni = satirlar
       .filter((r) => !mevcut.has(r.siparis_no) && !r._alternatif.some((a) => mevcut.has(a)))
-      .map(({ _alternatif, ...r }) => r);
+      .map(({ _alternatif, _degisim, _tutarHam, ...r }) => r);
     for (let i = 0; i < yeni.length; i += 500) {
       const { error } = await db.from("kayitlar").upsert(yeni.slice(i, i + 500), { onConflict: "satir_anahtari", ignoreDuplicates: true });
       if (error) throw error;
@@ -182,6 +230,14 @@ async function main() {
       }
     }
     if (tamamlanan) console.log(`Müşteri adı tamamlanan sipariş: ${tamamlanan}`);
+
+    // Entegra'da durumu değişen siparişleri güncelle (ekibin girdiği bilgiler korunur)
+    const guncellemeler = durumGuncellemeleri(mevcutKayitlar, satirlar, { turEslesme, tutarsiz });
+    for (const g of guncellemeler) {
+      const { error } = await db.from("kayitlar").update(g.patch).eq("id", g.id);
+      if (error) throw error;
+    }
+    if (guncellemeler.length) console.log(`Durumu güncellenen sipariş: ${guncellemeler.length} (${guncellemeler.slice(0, 5).map((g) => `${g.siparis_no}: ${g.eski} → ${g.patch.xml_durum}`).join(", ")}${guncellemeler.length > 5 ? " …" : ""})`);
     await db.from("senkron_log").insert({ basarili: true, siparis: taranan, eslesen: taranan, yeni_satir: yeni.length, mesaj: "API" });
   } catch (e) {
     console.error("Senkron hatası:", e?.message || e);
