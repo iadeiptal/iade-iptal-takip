@@ -221,7 +221,7 @@ dialog::backdrop{background:rgba(10,15,20,.45)}
     <div class="field" id="fDay"><label for="inDay">Tarih aralığı (Excel Tarihi)</label><div class="range"><input type="date" id="inDay" aria-label="Başlangıç tarihi"><span>–</span><input type="date" id="inDayTo" aria-label="Bitiş tarihi"><button class="btn" id="btnToday" type="button" title="Bugüne dön">Bugün</button></div></div>
     <div class="field" id="fMonth" hidden><label for="inMonth">Ay</label><input type="month" id="inMonth"></div>
     <div class="field" id="fMode" hidden><label for="inMode">Aylık rapor</label><select id="inMode">
-      <option value="kural">İade/İptal sipariş ayında, Değişim düştüğü ayda</option>
+      <option value="kural">İade/İptal sipariş ayında; Değişim, Yeniden Gönderim, Eksik düştüğü ayda</option>
       <option value="excel">Hepsi düştüğü ayda (Excel Tarihi)</option></select></div>
     <div class="field"><label for="inSdFrom">Sipariş Tarihi</label><div class="range"><input type="date" id="inSdFrom" aria-label="Sipariş tarihi başlangıç"><span>–</span><input type="date" id="inSdTo" aria-label="Sipariş tarihi bitiş"><button class="btn" id="btnSdClear" type="button" title="Sipariş tarihi filtresini temizle" hidden>Temizle</button></div></div>
     <div class="field grow"><label for="inSearch">Ara</label><input type="search" id="inSearch" placeholder="Sipariş no, ürün, not…"></div>
@@ -344,7 +344,9 @@ let view="gunluk", day=today, dayTo=today, month=today.slice(0,7), raporModu="ku
 try{ const v=localStorage.getItem("iit_mode"); if(v==="kural"||v==="excel") raporModu=v; }catch(e){}
 // Aylık raporda bir satırın hangi aya sayılacağı:
 // "kural": Değişim -> düştüğü gün (Excel Tarihi); İade/İptal/Kısmi İade ve diğerleri -> sipariş tarihi
-const degisimMi=r=>r.tur==="Değişim"||norm(r.xml_durum).includes("değişim");
+// Düştüğü ayda sayılanlar: Değişim, Yeniden Gönderim, Eksik (ve Entegra'dan bu durumlarla gelenler)
+const DUSTUGU_AY_TURLER=["Değişim","Yeniden Gönderim","Eksik"];
+const degisimMi=r=>DUSTUGU_AY_TURLER.includes(r.tur)||/değişim|hatalı|harici/.test(norm(r.xml_durum));
 const raporTarihi=r=> raporModu==="excel"||degisimMi(r)||!r.siparis_tarihi ? r.excel_tarihi : r.siparis_tarihi;
 const aydaMi=r=>!r.silindi&&(raporTarihi(r)||"").startsWith(month);
 try{ const v=localStorage.getItem("iit_view"); if(v==="gunluk"||v==="aylik") view=v; }catch(e){}
@@ -647,7 +649,7 @@ function renderMonth(){
     const seg=(n,v)=>n?`<div style="height:${(n/max*92).toFixed(1)}px;background:var(${v})"></div>`:"";
     h+=`<button class="daycol${key===today?" today":""}" data-day="${key}" aria-label="${d} ${MONTHS[m-1]}: ${o.n} satır"><span class="n">${o.n||""}</span><div class="stack" style="${o.n?"":"height:1px"}">${seg(o.ip,"--iptal")}${seg(o.ia,"--iade")}${seg(o.dg,"--diger")}${seg(o.bos,"--warn")}</div><span>${d}</span></button>`; }
   $("#dayCols").innerHTML=h;
-  $("#dayHint").textContent= raporModu==="excel" ? "Bir güne tıklayınca o gün düşen kayıtlar açılır" : "İade/İptal sipariş gününe, Değişim düştüğü güne göre. Bir güne tıklayınca o gün düşen kayıtlar açılır.";
+  $("#dayHint").textContent= raporModu==="excel" ? "Bir güne tıklayınca o gün düşen kayıtlar açılır" : "İade/İptal sipariş gününe; Değişim, Yeniden Gönderim ve Eksik düştüğü güne göre. Bir güne tıklayınca o gün düşen kayıtlar açılır.";
 }
 function renderSettings(){
   const sel=new Set((settings.iade_durumlari||[]).map(norm));
