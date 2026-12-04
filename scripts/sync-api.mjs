@@ -12,8 +12,12 @@ import { girisYap, tumSiparisler, istanbulGun } from "./entegra-api.mjs";
 const DRY = process.env.DRY_RUN === "1";
 
 // Entegra sipariş durum kodu -> ekranda görünen ad (Ayarlar'dan değiştirilebilir: ayarlar.api_durum_kodlari)
-const VARSAYILAN_KODLAR = { "9": "İade İptal", "16": "Değişim Yapıldı", "17": "Kısmi İade Yapıldı" };
-const VARSAYILAN_DURUMLAR = ["İade İptal", "Değişim Yapıldı", "Kısmi İade Yapıldı"];
+const VARSAYILAN_KODLAR = { "5": "Hatalı", "9": "İade İptal", "15": "Harici Depodan Gönderilecek", "16": "Değişim Yapıldı", "17": "Kısmi İade Yapıldı" };
+const VARSAYILAN_DURUMLAR = ["İade İptal", "Değişim Yapıldı", "Kısmi İade Yapıldı", "Hatalı", "Harici Depodan Gönderilecek"];
+// Entegra durumu -> tabloda İptal/İade sütununun ilk değeri (ayarlar.api_tur_eslesme ile değiştirilebilir)
+const VARSAYILAN_TUR = { "Hatalı": "Eksik", "Harici Depodan Gönderilecek": "Yeniden Gönderim" };
+// Tutarı boş gelecek durumlar (ayarlar.api_tutarsiz_durumlar ile değiştirilebilir)
+const VARSAYILAN_TUTARSIZ = ["Değişim Yapıldı", "Hatalı", "Harici Depodan Gönderilecek"];
 const VARSAYILAN_PAZAR = {
   trendyol: "Trendyol", hb: "Hepsiburada", hepsiburada: "Hepsiburada", n11: "N11",
   ciceksepeti: "Çiçeksepeti", "çiçeksepeti": "Çiçeksepeti", idefix: "İdefix", eptt: "Ptt Avm", pttavm: "Ptt Avm",
@@ -43,7 +47,9 @@ export function satirTutari(k, adet) {
   return null;
 }
 
-export function satirlariUret(siparisler, { kodlar, pazarKodlari, bugun }) {
+export function satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEslesme = VARSAYILAN_TUR, tutarsiz = VARSAYILAN_TUTARSIZ }) {
+  const turHarita = new Map(Object.entries(turEslesme || {}).map(([k, v]) => [norm(k), v]));
+  const tutarsizSet = new Set((tutarsiz || []).map(norm));
   const out = [];
   for (const s of siparisler) {
     const sno = metin(s.order_number) || metin(s.platform_reference_no) || metin(s.supplier_id);
@@ -86,9 +92,11 @@ export function satirlariUret(siparisler, { kodlar, pazarKodlari, bugun }) {
       out.push({ ...ortak, satir_anahtari: `${sno}|siparis`, urun_kodu: null, barkod: null, urun_adi: "", adet: null, birim_fiyat: null, tutar: null });
       continue;
     }
-    const fiyatsiz = durumAd.includes("değişim");
+    const fiyatsiz = tutarsizSet.has(durumAd) || durumAd.includes("değişim");
+    const ilkTur = turHarita.get(durumAd);
     out.push({
       ...ortak,
+      ...(ilkTur ? { tur: ilkTur } : {}),
       satir_anahtari: `${sno}|siparis`,
       urun_kodu: kodlar2.join(", ") || null,
       barkod: tek ? metin(kalemler[0].barcode) || null : null,
@@ -113,6 +121,8 @@ async function main() {
   let taranan = 0;
   try {
     const kodlar = db ? await ayarOku(db, "api_durum_kodlari", VARSAYILAN_KODLAR) : VARSAYILAN_KODLAR;
+    const turEslesme = db ? await ayarOku(db, "api_tur_eslesme", VARSAYILAN_TUR) : VARSAYILAN_TUR;
+    const tutarsiz = db ? await ayarOku(db, "api_tutarsiz_durumlar", VARSAYILAN_TUTARSIZ) : VARSAYILAN_TUTARSIZ;
     const secili = new Set((db ? await ayarOku(db, "iade_durumlari", VARSAYILAN_DURUMLAR) : VARSAYILAN_DURUMLAR).map(norm));
     const gunSayisi = Number(db ? await ayarOku(db, "api_gun", 90) : 90) || 90;
     const pazarKodlari = { ...VARSAYILAN_PAZAR, ...(db ? await ayarOku(db, "pazaryeri_kodlari", {}) : {}) };
@@ -132,7 +142,7 @@ async function main() {
       sayim.push([ad, dogru.length]);
     }
     taranan = siparisler.length;
-    const satirlar = satirlariUret(siparisler, { kodlar, pazarKodlari, bugun })
+    const satirlar = satirlariUret(siparisler, { kodlar, pazarKodlari, bugun, turEslesme, tutarsiz })
       .filter((r) => !enErken || !r.siparis_tarihi || r.siparis_tarihi >= enErken);
     console.log(`API: ${baslangic} – ${bugun} · ${sayim.map(([a, n]) => `${a}=${n ?? "seçili değil"}`).join(", ")}`);
     console.log(`Toplam ${taranan} sipariş, ${satirlar.length} satır (sipariş başına bir satır)`);
