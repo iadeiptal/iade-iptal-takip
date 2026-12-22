@@ -85,6 +85,9 @@ table.ledger{border-collapse:separate;border-spacing:0;width:100%;min-width:1920
 .ledger tfoot td.num{font-family:var(--f-mono);font-size:12.5px;color:var(--fg)}
 .ledger tfoot .lbl{font-size:11px}
 .ledger th.sorted::after{content:" ↑";color:var(--accent)}
+.ledger th.sorted.desc::after{content:" ↓"}
+.ledger th[data-sort]{cursor:pointer;user-select:none}
+.ledger th[data-sort]:hover{color:var(--fg)}
 .range{display:flex;gap:6px;align-items:center}
 .ms{position:relative}
 .ms summary{list-style:none;cursor:pointer;font:400 13px var(--f-body);color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 28px 6px 8px;min-width:150px;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative}
@@ -223,10 +226,13 @@ dialog::backdrop{background:rgba(10,15,20,.45)}
     <div class="field" id="fMode" hidden><label for="inMode">Aylık rapor</label><select id="inMode">
       <option value="kural">İade/İptal sipariş ayında; Değişim, Yeniden Gönderim, Eksik düştüğü ayda</option>
       <option value="excel">Hepsi düştüğü ayda (Excel Tarihi)</option></select></div>
+    <div class="field" id="fExcel" hidden><label for="inExFrom">Excel Tarihi</label><div class="range"><input type="date" id="inExFrom" aria-label="Excel tarihi başlangıç"><span>–</span><input type="date" id="inExTo" aria-label="Excel tarihi bitiş"><button class="btn" id="btnExClear" type="button" title="Excel tarihi filtresini temizle" hidden>Temizle</button></div></div>
     <div class="field"><label for="inSdFrom">Sipariş Tarihi</label><div class="range"><input type="date" id="inSdFrom" aria-label="Sipariş tarihi başlangıç"><span>–</span><input type="date" id="inSdTo" aria-label="Sipariş tarihi bitiş"><button class="btn" id="btnSdClear" type="button" title="Sipariş tarihi filtresini temizle" hidden>Temizle</button></div></div>
     <div class="field grow"><label for="inSearch">Ara</label><input type="search" id="inSearch" placeholder="Sipariş no, ürün, not…"></div>
     <div class="field"><label for="inPazarF">Pazar Yeri</label><select id="inPazarF"></select></div>
     <div class="field"><span class="lbl" id="msTurLbl">İptal/İade</span><details class="ms" id="msTur"><summary id="msTurSum" aria-labelledby="msTurLbl">Tümü</summary><div class="ms-pop" id="msTurList"></div></details></div>
+    <div class="field"><span class="lbl" id="msKaynakLbl">Kaynak</span><details class="ms" id="msKaynak"><summary id="msKaynakSum" aria-labelledby="msKaynakLbl">Tümü</summary><div class="ms-pop" id="msKaynakList"></div></details></div>
+    <div class="field"><label for="inKargoF">Kargo Tutarı</label><select id="inKargoF"><option value="">Tümü</option><option value="var">Girilmiş</option><option value="yok">Girilmemiş</option></select></div>
     <label class="check"><input type="checkbox" id="inMissing"> Sadece bilgisi eksik</label>
   </section>
 
@@ -253,9 +259,9 @@ dialog::backdrop{background:rgba(10,15,20,.45)}
         <thead><tr>
           <th style="width:150px">Sipariş No</th><th style="width:170px">Müşteri</th><th style="width:125px">Pazar Yeri</th><th style="width:150px">İptal/İade</th>
           <th style="width:140px">Kaynak</th><th style="width:190px">İptal/İade Nedeni</th><th style="width:280px">Ürün İsmi</th>
-          <th style="width:64px;text-align:right">Adet</th><th style="width:96px;text-align:right">Tutar</th>
-          <th style="width:128px">Excel Tarihi</th><th style="width:110px" class="sorted" title="Liste sipariş tarihine göre eskiden yeniye sıralıdır">Sipariş Tarihi</th>
-          <th style="width:200px">Not</th><th style="width:104px;text-align:right">Kargo Tutarı</th><th style="width:54px"></th>
+          <th style="width:64px;text-align:right">Adet</th><th style="width:96px;text-align:right" data-sort="tutar" title="Sıralamak için tıklayın">Tutar</th>
+          <th style="width:128px" data-sort="excel_tarihi" title="Sıralamak için tıklayın">Excel Tarihi</th><th style="width:110px" data-sort="siparis_tarihi" title="Sıralamak için tıklayın">Sipariş Tarihi</th>
+          <th style="width:200px">Not</th><th style="width:104px;text-align:right" data-sort="kargo_tutari" title="Sıralamak için tıklayın">Kargo Tutarı</th><th style="width:54px"></th>
         </tr></thead>
         <tbody id="tbody"></tbody>
         <tfoot id="tfoot"></tfoot>
@@ -498,7 +504,7 @@ const penceredeMi=v=>!!v&&v>=yukluA&&v<=yukluB;
 async function loadMonth(){
   loading=true; render();
   [yukluA,yukluB]=pencere();
-  try{ rows=await api.range(yukluA,yukluB); showErr(""); }catch(e){ rows=[]; showErr("Kayıtlar okunamadı: "+e.message); }
+  try{ rows=await api.range(yukluA,yukluB); showErr(""); Object.keys(COKLU).forEach(cokluDoldur); }catch(e){ rows=[]; showErr("Kayıtlar okunamadı: "+e.message); }
   loading=false; scheduleRender();
 }
 function onLive(p){
@@ -512,40 +518,66 @@ function onLive(p){
 }
 
 /* ================= filtre ================= */
-// İptal/İade filtresi: çoklu seçim (boş küme = hepsi)
-const turSecili=new Set();
-function turOzetiYaz(){
-  const ad=v=>v==="__bos"?"Seçilmemiş":v, sec=[...turSecili];
-  const sum=$("#msTurSum");
+// Çoklu seçim filtreleri (boş küme = hepsi). "__bos" = seçilmemiş
+const COKLU={
+  msTur:{secili:new Set(), alan:"tur", liste:"tur"},
+  msKaynak:{secili:new Set(), alan:"kaynak", liste:"kaynak"},
+};
+const turSecili=COKLU.msTur.secili;
+function cokluOzet(id){
+  const sec=[...COKLU[id].secili], ad=v=>v==="__bos"?"Seçilmemiş":v, sum=$("#"+id+"Sum");
   sum.textContent= !sec.length ? "Tümü" : sec.length<=2 ? sec.map(ad).join(", ") : `${sec.length} seçili`;
   sum.title= sec.length ? sec.map(ad).join(", ") : "Tümü";
   sum.classList.toggle("on",sec.length>0);
+}
+function cokluDoldur(id){
+  const c=COKLU[id], secenek=[["__bos","Seçilmemiş"],...(lists[c.liste]||[]).map(v=>[v,v])];
+  // listede olmayan ama kayıtlarda geçen değerler de seçilebilsin
+  rows.forEach(r=>{ const v=r[c.alan]; if(v&&!secenek.some(([k])=>k===v)) secenek.push([v,v]); });
+  [...c.secili].forEach(v=>{ if(!secenek.some(([k])=>k===v)) c.secili.delete(v); });
+  $("#"+id+"List").innerHTML=secenek.map(([k,ad],i)=>`<label><input type="checkbox" id="${id}-${i}" data-k="${esc(k)}"${c.secili.has(k)?" checked":""}> ${esc(ad)}</label>`).join("")
+    +`<div class="ms-act"><button class="btn" type="button" data-ms-temizle="${id}">Temizle</button><button class="btn" type="button" data-ms-kapat="${id}">Tamam</button></div>`;
+  cokluOzet(id);
 }
 function fillFilters(){
   const pz=$("#inPazarF"), a=pz.value;
   pz.innerHTML='<option value="">Tümü</option>'+(lists.pazar||[]).map(v=>`<option>${esc(v)}</option>`).join("");
   pz.value=a;
-  const secenek=[["__bos","Seçilmemiş"],...(lists.tur||[]).map(v=>[v,v])];
-  [...turSecili].forEach(v=>{ if(!secenek.some(([k])=>k===v)) turSecili.delete(v); });
-  $("#msTurList").innerHTML=secenek.map(([k,ad],i)=>`<label><input type="checkbox" id="mt-${i}" data-tur="${esc(k)}"${turSecili.has(k)?" checked":""}> ${esc(ad)}</label>`).join("")
-    +'<div class="ms-act"><button class="btn" type="button" id="msTurTemizle">Temizle</button><button class="btn" type="button" id="msTurKapat">Tamam</button></div>';
-  turOzetiYaz();
+  Object.keys(COKLU).forEach(cokluDoldur);
+}
+// Sıralama: başlığa tıklayınca
+let siralama={alan:"siparis_tarihi",yon:1};
+function sirala(a,b){
+  const k=siralama.alan, y=siralama.yon;
+  const deger=r=> k==="tutar" ? ((r.tutar==null||r.tutar==="")&&r.birim_fiyat==null?null:tutar(r))
+              : k==="kargo_tutari" ? (r.kargo_tutari==null||r.kargo_tutari===""?null:Number(r.kargo_tutari)) : (r[k]||null);
+  const va=deger(a), vb=deger(b);
+  if(va==null&&vb==null) return 0; if(va==null) return 1; if(vb==null) return -1;   // boşlar hep en sonda
+  return (typeof va==="number"? va-vb : String(va).localeCompare(String(vb)))*y;
 }
 const isMissing=r=>!r.tur||!r.kaynak||!r.neden;
 function filtered(){
   const sdFrom=$("#inSdFrom").value, sdTo=$("#inSdTo").value;
   const q=norm($("#inSearch").value), pz=$("#inPazarF").value, miss=$("#inMissing").checked;
+  const kargoF=$("#inKargoF").value, exFrom=$("#inExFrom").value, exTo=$("#inExTo").value;
+  const kaynakSecili=COKLU.msKaynak.secili;
   return rows.filter(r=>{
     if(view==="gunluk"&&!(r.excel_tarihi&&r.excel_tarihi>=day&&r.excel_tarihi<=dayTo)) return false;
     if(view==="aylik"&&!aydaMi(r)) return false;
     if(pz&&r.pazar_yeri!==pz) return false;
     if(turSecili.size&&!turSecili.has(r.tur||"__bos")) return false;
+    if(kaynakSecili.size&&!kaynakSecili.has(r.kaynak||"__bos")) return false;
+    const kargoVar=r.kargo_tutari!=null&&r.kargo_tutari!==""&&Number(r.kargo_tutari)!==0;
+    if(kargoF==="var"&&!kargoVar) return false;
+    if(kargoF==="yok"&&kargoVar) return false;
+    if(view==="aylik"&&exFrom&&(!r.excel_tarihi||r.excel_tarihi<exFrom)) return false;
+    if(view==="aylik"&&exTo&&(!r.excel_tarihi||r.excel_tarihi>exTo)) return false;
     if(miss&&!isMissing(r)) return false;
     if(sdFrom&&(!r.siparis_tarihi||r.siparis_tarihi<sdFrom)) return false;
     if(sdTo&&(!r.siparis_tarihi||r.siparis_tarihi>sdTo)) return false;
     if(q&&!norm([r.siparis_no,r.musteri_adi,r.urun_adi,r.not_secim,r.not_metin,r.neden,r.kaynak,r.pazar_yeri,r.tur].join(" ")).includes(q)) return false;
     return true;
-  }).sort((a,b)=>(a.siparis_tarihi||"9999").localeCompare(b.siparis_tarihi||"9999")||String(a.siparis_no).localeCompare(String(b.siparis_no))||a.id-b.id);
+  }).sort((a,b)=>sirala(a,b)||String(a.siparis_no).localeCompare(String(b.siparis_no))||a.id-b.id);
 }
 
 /* ================= çizim ================= */
@@ -556,7 +588,8 @@ function render(){
   document.querySelectorAll(".tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.view===view)));
   const st=view==="ayarlar";
   $("#filters").hidden=st; $("#strip").hidden=st; $("#tablePanel").hidden=st; $("#settingsView").hidden=!st;
-  $("#monthView").hidden=view!=="aylik"; $("#fDay").hidden=view!=="gunluk"; $("#fMonth").hidden=view!=="aylik"; $("#fMode").hidden=view!=="aylik"; $("#inMode").value=raporModu;
+  $("#monthView").hidden=view!=="aylik"; $("#fDay").hidden=view!=="gunluk"; $("#fMonth").hidden=view!=="aylik"; $("#fMode").hidden=view!=="aylik"; $("#fExcel").hidden=view!=="aylik"; $("#inMode").value=raporModu;
+  document.querySelectorAll(".ledger th[data-sort]").forEach(th=>{ const on=th.dataset.sort===siralama.alan; th.classList.toggle("sorted",on); th.classList.toggle("desc",on&&siralama.yon<0); th.setAttribute("aria-sort",on?(siralama.yon>0?"ascending":"descending"):"none"); });
   $("#inDay").value=day; $("#inDayTo").value=dayTo; $("#inMonth").value=month;
   if(st){ renderSettings(); return; }
   const list=filtered(); const [y,m]=month.split("-");
@@ -713,13 +746,21 @@ $("#pwChange").addEventListener("submit",async e=>{
 });
 function persistView(){ try{ if(view!=="ayarlar") localStorage.setItem("iit_view",view); }catch(e){} }
 ["#inSearch","#inPazarF","#inMissing"].forEach(s=>$(s).addEventListener("input",render));
-$("#msTurList").addEventListener("change",e=>{ const k=e.target.dataset.tur; if(k==null) return; e.target.checked?turSecili.add(k):turSecili.delete(k); turOzetiYaz(); render(); });
-$("#msTurList").addEventListener("click",e=>{
-  if(e.target.id==="msTurTemizle"){ turSecili.clear(); $("#msTurList").querySelectorAll("input").forEach(i=>i.checked=false); turOzetiYaz(); render(); }
-  if(e.target.id==="msTurKapat"){ $("#msTur").open=false; }
+document.querySelectorAll("details.ms").forEach(d=>{
+  const id=d.id;
+  $("#"+id+"List").addEventListener("change",e=>{ const k=e.target.dataset.k; if(k==null) return; const c=COKLU[id].secili; e.target.checked?c.add(k):c.delete(k); cokluOzet(id); render(); });
 });
-document.addEventListener("click",e=>{ const d=$("#msTur"); if(d.open&&!d.contains(e.target)) d.open=false; });
-document.addEventListener("keydown",e=>{ if(e.key==="Escape") $("#msTur").open=false; });
+document.addEventListener("click",e=>{
+  const t=e.target.closest("[data-ms-temizle]"); if(t){ const id=t.dataset.msTemizle; COKLU[id].secili.clear(); $("#"+id+"List").querySelectorAll("input").forEach(i=>i.checked=false); cokluOzet(id); render(); return; }
+  const k=e.target.closest("[data-ms-kapat]"); if(k){ $("#"+k.dataset.msKapat).open=false; return; }
+  document.querySelectorAll("details.ms[open]").forEach(d=>{ if(!d.contains(e.target)) d.open=false; });
+  const th=e.target.closest(".ledger th[data-sort]");
+  if(th){ const a=th.dataset.sort; siralama= siralama.alan===a ? {alan:a,yon:-siralama.yon} : {alan:a,yon:1}; render(); }
+});
+document.addEventListener("keydown",e=>{ if(e.key==="Escape") document.querySelectorAll("details.ms[open]").forEach(d=>d.open=false); });
+$("#inKargoF").addEventListener("change",render);
+["#inExFrom","#inExTo"].forEach(s=>$(s).addEventListener("change",()=>{ $("#btnExClear").hidden=!($("#inExFrom").value||$("#inExTo").value); render(); }));
+$("#btnExClear").addEventListener("click",()=>{ $("#inExFrom").value=""; $("#inExTo").value=""; $("#btnExClear").hidden=true; render(); });
 ["#inSdFrom","#inSdTo"].forEach(s=>$(s).addEventListener("change",()=>{ $("#btnSdClear").hidden=!($("#inSdFrom").value||$("#inSdTo").value); render(); }));
 $("#btnSdClear").addEventListener("click",()=>{ $("#inSdFrom").value=""; $("#inSdTo").value=""; $("#btnSdClear").hidden=true; render(); });
 function aralikDegisti(){
