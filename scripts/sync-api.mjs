@@ -207,7 +207,11 @@ async function main() {
     for (let i = 0; i < aranan.length; i += 150) {
       const { data, error } = await db.from("kayitlar").select("id, siparis_no, musteri_adi, xml_durum, tur, tutar, kaynak_tipi, silindi").in("siparis_no", aranan.slice(i, i + 150));
       if (error) throw error;
-      data.forEach((d) => { mevcut.add(d.siparis_no); mevcutKayitlar.push(d); if (!d.musteri_adi) musterisiz.add(d.siparis_no); });
+      data.forEach((d) => {
+        // Elle girilip × ile kaldırılmış satırlar, Entegra'dan gelen siparişi engellemez
+        if (d.kaynak_tipi === "manuel" && d.silindi) return;
+        mevcut.add(d.siparis_no); mevcutKayitlar.push(d); if (!d.musteri_adi) musterisiz.add(d.siparis_no);
+      });
     }
     const yeni = satirlar
       .filter((r) => !mevcut.has(r.siparis_no) && !r._alternatif.some((a) => mevcut.has(a)))
