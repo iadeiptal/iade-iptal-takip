@@ -1,36 +1,52 @@
-// Entegra API keşif (4. tur): hangi durum kodunda sipariş var?
-// 1–40 arası her durum kodunu dener; sipariş varsa adedini, pazaryerindeki durum dağılımını
-// ve en yeni 3 siparişin numarasını yazar (panelden hangi duruma karşılık geldiği kontrol edilsin diye).
-// Kişisel veri yazdırılmaz.
+// Entegra API keşif (5. tur): tek bir siparişi API'de arar ve nasıl göründüğünü raporlar.
+// Önce takip edilen durumlarda (9, 16, 17, 5, 15), bulamazsa diğer bütün durumlarda (1–40) arar.
+// Kişisel veri yazdırılmaz (ad, adres, telefon, e-posta yok).
 //
-// Ortam: ENTEGRA_EMAIL, ENTEGRA_PASSWORD, GUN (varsayılan 60)
+// Ortam: ENTEGRA_EMAIL, ENTEGRA_PASSWORD, GUN (varsayılan 120)
 
-import { girisYap, siparisSayfasi, siparisDizisi, istanbulGun } from "./entegra-api.mjs";
+import { girisYap, tumSiparisler, istanbulGun } from "./entegra-api.mjs";
 
-const BILINEN = { "1": "Yeni Sipariş", "2": "Onaylandı", "9": "İade İptal", "16": "Değişim Yapıldı", "17": "Kısmi İade Yapıldı" };
+const ARANAN = "4314695034";
+const TAKIP = ["9", "16", "17", "5", "15"];
+const ALANLAR = ["id", "no", "order_number", "platform_reference_no", "supplier_id", "supplier_order_id", "supplier",
+  "status", "store_order_status_name", "datetime", "date_change", "date_add", "grand_total"];
+
+const eslesir = (s) => [s.order_number, s.platform_reference_no, s.supplier_id, s.supplier_order_id, s.id, s.no]
+  .some((v) => v != null && String(v).includes(ARANAN));
+
+function yaz(s, nerede) {
+  console.log(`\n== BULUNDU (${nerede}) ==`);
+  for (const k of ALANLAR) console.log(`   ${k}: ${s[k] ?? "-"}`);
+  const u = s.order_product || [];
+  console.log(`   ürün sayısı: ${u.length}${u.length ? " · ürün durumları: " + u.map((x) => x.status).join(", ") : ""}`);
+}
 
 async function main() {
-  const gun = Number(process.env.GUN || 60);
+  const gun = Number(process.env.GUN || 120);
   const baslangic = istanbulGun(-gun), bitis = istanbulGun(0);
-  console.log(`Entegra API keşif (4. tur: durum kodları) · ${baslangic} – ${bitis}`);
+  console.log(`Entegra API keşif (5. tur: sipariş arama) · aranan: ${ARANAN} · ${baslangic} – ${bitis}`);
   const token = await girisYap();
-  console.log("Giriş: başarılı\n");
+  console.log("Giriş: başarılı");
 
-  for (let kod = 1; kod <= 40; kod++) {
-    const k = String(kod);
-    let y;
-    try { y = await siparisSayfasi(token, 1, { baslangic, bitis, ekParametre: { status: k } }); }
-    catch (e) { console.log(`  status=${k}: hata (${e.message.slice(0, 80)})`); continue; }
-    const dizi = siparisDizisi(y).filter((s) => String(s.status) === k);
-    const toplam = (y && typeof y === "object" && !Array.isArray(y))
-      ? Object.values(y).find((v) => typeof v === "number") : null;
-    if (!dizi.length) continue;
-    const pz = new Map();
-    dizi.forEach((s) => { const d = s.store_order_status_name || "(boş)"; pz.set(d, (pz.get(d) || 0) + 1); });
-    const ornek = [...dizi].sort((a, b) => String(b.datetime).localeCompare(String(a.datetime))).slice(0, 3);
-    console.log(`== status = ${k}${BILINEN[k] ? " (" + BILINEN[k] + ")" : "  ← ADI BİLİNMİYOR"} · ${toplam ?? dizi.length} sipariş`);
-    console.log(`   pazaryerindeki durum: ${[...pz].sort((a, b) => b[1] - a[1]).map(([v, n]) => `${v} (${n})`).join(" | ")}`);
-    if (!BILINEN[k]) for (const s of ornek) console.log(`   → sipariş no: ${s.order_number} · ${s.supplier} · ${String(s.datetime || "").slice(0, 10)}`);
+  let bulundu = 0;
+  for (const kod of TAKIP) {
+    const { siparisler } = await tumSiparisler(token, { baslangic, bitis, ekParametre: { status: kod } }, { maxSayfa: 300 });
+    console.log(`  status=${kod}: ${siparisler.length} sipariş tarandı`);
+    for (const s of siparisler.filter(eslesir)) { yaz(s, `takip edilen durum ${kod}`); bulundu++; }
+  }
+  if (!bulundu) {
+    console.log("\nTakip edilen durumlarda yok. Diğer durumlarda aranıyor…");
+    for (let k = 1; k <= 40 && !bulundu; k++) {
+      const kod = String(k);
+      if (TAKIP.includes(kod)) continue;
+      const { siparisler } = await tumSiparisler(token, { baslangic, bitis, ekParametre: { status: kod } }, { maxSayfa: 400 });
+      if (siparisler.length) console.log(`  status=${kod}: ${siparisler.length} sipariş tarandı`);
+      for (const s of siparisler.filter(eslesir)) { yaz(s, `durum ${kod}`); bulundu++; }
+    }
+  }
+  if (!bulundu) {
+    console.log(`\nSONUÇ: ${ARANAN} son ${gun} günde verilmiş siparişler arasında API'de bulunamadı.`);
+    console.log("Tarih filtresi sipariş tarihine göre çalışıyor; sipariş daha eski olabilir ya da API'de bambaşka bir numarayla duruyor olabilir.");
   }
   console.log("\nKeşif bitti. Bu çıktıyı kopyalayıp gönderin.");
 }
